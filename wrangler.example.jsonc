@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "discord-community-campfire",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-08-26",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "CAMPFIRE_GUILD_ID": "YOUR_GUILD_ID",
+    "CAMPFIRE_CHANNEL_ID": "YOUR_PANEL_CHANNEL_ID"
+  },
+  "containers": [
+    {
+      "class_name": "CampfireContainer",
+      "image": "./Dockerfile",
+      "max_instances": 1,
+      "instance_type": "lite"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CAMPFIRE_CONTAINER",
+        "class_name": "CampfireContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["CampfireContainer"]
+    }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  }
+}

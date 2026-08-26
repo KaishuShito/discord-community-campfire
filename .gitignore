@@ -1,6 +1,10 @@
 .DS_Store
 .env
+.dev.vars*
 .venv/
+node_modules/
+.wrangler/
+wrangler.jsonc
 __pycache__/
 .pytest_cache/
 .mypy_cache/

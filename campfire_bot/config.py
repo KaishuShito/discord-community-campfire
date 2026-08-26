@@ -18,6 +18,7 @@ class CampfireConfig:
     debounce_seconds: float = 15.0
     decay_half_life_seconds: float = 900.0
     decay_refresh_seconds: float = 60.0
+    seed_history_hours: float = 6.0
     asset_dir: Path = PROJECT_ROOT / "assets" / "campfire"
     asset_pattern: str = "campfire-{period}-fire-{level}.png"
     state_path: Path = PROJECT_ROOT / "data" / "state.json"
@@ -85,6 +86,11 @@ def load_config_from_env() -> CampfireConfig:
             os.getenv("CAMPFIRE_DECAY_REFRESH_SECONDS"),
             60.0,
             "CAMPFIRE_DECAY_REFRESH_SECONDS",
+        ),
+        seed_history_hours=_positive_float(
+            os.getenv("CAMPFIRE_SEED_HISTORY_HOURS"),
+            6.0,
+            "CAMPFIRE_SEED_HISTORY_HOURS",
         ),
         asset_dir=Path(
             os.getenv("CAMPFIRE_ASSET_DIR", str(PROJECT_ROOT / "assets" / "campfire"))

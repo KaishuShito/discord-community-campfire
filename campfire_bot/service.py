@@ -14,6 +14,24 @@ import discord
 from .config import CampfireConfig
 
 JST = ZoneInfo("Asia/Tokyo")
+PERIODS = ("morning", "day", "night")
+
+
+def validate_animated_assets(config: CampfireConfig) -> None:
+    missing = [
+        config.asset_path(period=period, level=level).with_suffix(".gif")
+        for period in PERIODS
+        for level in range(1, 11)
+        if not config.asset_path(period=period, level=level)
+        .with_suffix(".gif")
+        .is_file()
+    ]
+    if missing:
+        preview = ", ".join(str(path) for path in missing[:3])
+        remainder = f" (+{len(missing) - 3} more)" if len(missing) > 3 else ""
+        raise FileNotFoundError(
+            f"{len(missing)} animated campfire assets are missing: {preview}{remainder}"
+        )
 
 
 def jst_period(now: datetime) -> str:
@@ -38,21 +56,21 @@ def decayed_activity_score(
 def fire_level(score: float) -> int:
     if score < 0.25:
         return 1
-    if score < 0.50:
-        return 2
-    if score < 0.80:
-        return 3
     if score < 1.25:
+        return 2
+    if score < 2.25:
+        return 3
+    if score < 3.50:
         return 4
-    if score < 1.90:
+    if score < 5.00:
         return 5
-    if score < 2.80:
+    if score < 7.00:
         return 6
-    if score < 4.00:
+    if score < 10.00:
         return 7
-    if score < 5.50:
+    if score < 14.00:
         return 8
-    if score < 8.00:
+    if score < 20.00:
         return 9
     return 10
 
@@ -122,6 +140,7 @@ class CampfireEmbedService(discord.Client):
         await super().close()
 
     async def on_ready(self) -> None:
+        validate_animated_assets(self.config)
         guild = self.get_guild(self.config.guild_id)
         if guild is None:
             guild = await self.fetch_guild(self.config.guild_id)
@@ -135,8 +154,10 @@ class CampfireEmbedService(discord.Client):
                 "CAMPFIRE_CHANNEL_ID is required unless --ensure-private-channel is used"
             )
 
+        if not self._event_times:
+            await self._seed_recent_history(guild)
         await self.update_panel()
-        if self._event_times and (self._decay_task is None or self._decay_task.done()):
+        if self._decay_task is None or self._decay_task.done():
             self._decay_task = asyncio.create_task(
                 self._decay_refresh_loop(), name="campfire-decay-refresh"
             )
@@ -183,15 +204,15 @@ class CampfireEmbedService(discord.Client):
 
     async def _decay_refresh_loop(self) -> None:
         try:
-            while self._event_times:
+            while not self.is_closed():
                 await asyncio.sleep(self.config.decay_refresh_seconds)
                 if self._debounce_task is not None and not self._debounce_task.done():
                     continue
                 now = datetime.now(timezone.utc)
+                event_count = len(self._event_times)
                 self._prune_events(now)
-                if not self._event_times:
+                if len(self._event_times) != event_count:
                     self._save_state()
-                    return
                 await self.update_panel(now=now)
         except asyncio.CancelledError:
             raise
@@ -209,12 +230,14 @@ class CampfireEmbedService(discord.Client):
         if render_key == self._last_render_key:
             return False
 
-        asset_path = self.config.asset_path(period=period, level=level)
-        animated_path = asset_path.with_suffix(".gif")
-        if animated_path.is_file():
-            asset_path = animated_path
+        asset_path = self.config.asset_path(period=period, level=level).with_suffix(
+            ".gif"
+        )
         if not asset_path.is_file():
-            raise FileNotFoundError(f"campfire asset not found: {asset_path}")
+            raise FileNotFoundError(
+                f"animated campfire asset not found: {asset_path}; "
+                "static PNG fallback is intentionally disabled"
+            )
 
         async with self._update_lock:
             if render_key == self._last_render_key:
@@ -267,13 +290,61 @@ class CampfireEmbedService(discord.Client):
         self, channel: discord.TextChannel
     ) -> discord.Message | None:
         if self._panel_message_id is None:
-            return None
+            return await self._discover_panel_message(channel)
         try:
             return await channel.fetch_message(self._panel_message_id)
         except discord.NotFound:
             self._panel_message_id = None
             self._last_render_key = None
             return None
+
+    async def _discover_panel_message(
+        self, channel: discord.TextChannel
+    ) -> discord.Message | None:
+        if self.user is None:
+            return None
+        try:
+            async for message in channel.history(limit=50):
+                if message.author.id != self.user.id or message.content:
+                    continue
+                image_urls = [
+                    embed.image.url
+                    for embed in message.embeds
+                    if embed.image and embed.image.url
+                ]
+                if any("campfire" in url.lower() for url in image_urls):
+                    self._panel_message_id = message.id
+                    return message
+        except (discord.Forbidden, discord.HTTPException):
+            return None
+        return None
+
+    async def _seed_recent_history(self, guild: discord.Guild) -> int:
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            hours=self.config.seed_history_hours
+        )
+        events: list[tuple[datetime, int]] = []
+        bot_member = guild.me
+        for channel in guild.text_channels:
+            if bot_member is not None:
+                permissions = channel.permissions_for(bot_member)
+                if not permissions.view_channel or not permissions.read_message_history:
+                    continue
+            try:
+                async for message in channel.history(
+                    limit=None, after=cutoff, oldest_first=True
+                ):
+                    if not message.author.bot:
+                        events.append((message.created_at, channel.id))
+            except (discord.Forbidden, discord.HTTPException):
+                continue
+
+        events.sort(key=lambda item: item[0])
+        self._event_times = [event for event, _ in events]
+        self._event_channel_ids = [channel_id for _, channel_id in events]
+        self._prune_events(datetime.now(timezone.utc))
+        self._save_state()
+        return len(events)
 
     async def ensure_private_channel_exists(
         self, guild: discord.Guild
@@ -313,8 +384,8 @@ class CampfireEmbedService(discord.Client):
 
     def _prune_events(self, now: datetime) -> None:
         retention = max(
-            timedelta(hours=24),
-            timedelta(seconds=self.config.decay_half_life_seconds * math.log2(100)),
+            timedelta(hours=6),
+            timedelta(seconds=self.config.decay_half_life_seconds * math.log2(1000)),
         )
         cutoff = now - retention
         retained = [

@@ -18,6 +18,7 @@ from campfire_bot.service import (
     fire_level,
     jst_period,
     private_test_channel_overwrites,
+    validate_animated_assets,
 )
 
 
@@ -50,15 +51,29 @@ def test_exponential_decay_and_fire_levels() -> None:
 
     assert score == pytest.approx(1.5)
     assert fire_level(0.1) == 1
-    assert fire_level(0.4) == 2
-    assert fire_level(0.7) == 3
-    assert fire_level(1.0) == 4
-    assert fire_level(score) == 5
-    assert fire_level(2.5) == 6
-    assert fire_level(3.5) == 7
-    assert fire_level(5.0) == 8
-    assert fire_level(7.0) == 9
-    assert fire_level(9.0) == 10
+    assert fire_level(1.0) == 2
+    assert fire_level(score) == 3
+    assert fire_level(3.0) == 4
+    assert fire_level(4.0) == 5
+    assert fire_level(6.0) == 6
+    assert fire_level(8.0) == 7
+    assert fire_level(12.0) == 8
+    assert fire_level(16.0) == 9
+    assert fire_level(20.0) == 10
+
+
+def test_animated_asset_inventory_requires_all_30_states(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config.asset_dir.mkdir(parents=True)
+    for period in ("morning", "day", "night"):
+        for level in range(1, 11):
+            config.asset_path(period=period, level=level).with_suffix(".gif").touch()
+
+    validate_animated_assets(config)
+    config.asset_path(period="night", level=10).with_suffix(".gif").unlink()
+
+    with pytest.raises(FileNotFoundError, match="1 animated campfire assets"):
+        validate_animated_assets(config)
 
 
 def test_embed_contains_no_personal_names_or_ranking() -> None:
@@ -164,9 +179,9 @@ def test_panel_edit_replaces_attachment_on_same_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = _config(tmp_path)
-    asset = config.asset_path(period="morning", level=7)
+    asset = config.asset_path(period="morning", level=4).with_suffix(".gif")
     asset.parent.mkdir(parents=True)
-    asset.write_bytes(b"fake-png")
+    asset.write_bytes(b"fake-gif")
     service = CampfireEmbedService(config)
     now = datetime(2026, 8, 24, 21, tzinfo=timezone.utc)  # 06:00 JST
     service._event_times = [now, now, now]  # noqa: SLF001
@@ -194,13 +209,27 @@ def test_panel_edit_replaces_attachment_on_same_message(
     changed = asyncio.run(service.update_panel(now=now))
 
     assert changed
-    assert captured["filenames"] == ["campfire.png"]
+    assert captured["filenames"] == ["campfire.gif"]
     assert len(captured["attachments"]) == 1
-    assert captured["embed"].image.url == "attachment://campfire.png"
+    assert captured["embed"].image.url == "attachment://campfire.gif"
     assert service._panel_message_id == FakeMessage.id  # noqa: SLF001
     state = json.loads(config.state_path.read_text(encoding="utf-8"))
     assert set(state) == {"version", "channelId", "panelMessageId", "events"}
     assert "user" not in config.state_path.read_text(encoding="utf-8").lower()
+
+
+def test_panel_update_rejects_static_only_asset(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    static_asset = config.asset_path(period="morning", level=1)
+    static_asset.parent.mkdir(parents=True)
+    static_asset.write_bytes(b"fake-png")
+    service = CampfireEmbedService(config)
+    now = datetime(2026, 8, 24, 21, tzinfo=timezone.utc)  # 06:00 JST
+
+    with pytest.raises(
+        FileNotFoundError, match="static PNG fallback is intentionally disabled"
+    ):
+        asyncio.run(service.update_panel(now=now))
 
 
 def test_ensure_private_channel_reuses_name_and_repairs_permissions(

@@ -161,6 +161,7 @@ def render_plan(args: argparse.Namespace) -> dict[str, object]:
             "tree_pineRoundC.glb",
             "tree_default_dark.glb",
             "plant_bushDetailed.glb",
+            "plant_bushLargeTriangle.glb",
         ],
         "anonymous": True,
     }
@@ -344,6 +345,22 @@ def build_scene(args: argparse.Namespace) -> None:
         obj.data.materials.append(mat)
         return obj
 
+    def star_mesh(name, location, mat):
+        vertices = [(0.0, 0.0, 0.0)]
+        for index in range(8):
+            angle = math.tau * index / 8
+            radius = 1.0 if index % 2 == 0 else 0.34
+            vertices.append((math.cos(angle) * radius, 0.0, math.sin(angle) * radius))
+        faces = [(0, index + 1, (index + 1) % 8 + 1) for index in range(8)]
+        mesh = bpy.data.meshes.new(f"{name} mesh")
+        mesh.from_pydata(vertices, [], faces)
+        mesh.update()
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.collection.objects.link(obj)
+        obj.location = location
+        obj.data.materials.append(mat)
+        return obj
+
     def import_asset(filename, name, location, scale=1.0, rotation=0.0):
         path = SOURCE / filename
         if not path.exists():
@@ -374,6 +391,7 @@ def build_scene(args: argparse.Namespace) -> None:
         "fire_mid": emission("Gold flame", (1.0, 0.25, 0.008), 0.85),
         "fire_core": emission("Ivory flame", (1.0, 0.66, 0.08), 1.25),
         "embers": emission("Floating embers", (1.0, 0.29, 0.02), 6.0),
+        "stars": emission("Quiet stars", (0.58, 0.76, 1.0), 3.5),
         "smoke": smoke_material(),
     }
 
@@ -473,8 +491,9 @@ def build_scene(args: argparse.Namespace) -> None:
 
     # Fire level changes both silhouette and emitted light without exposing users.
     level = args.fire_level
-    fire_height = 0.84 + level * 0.13
-    fire_width = 0.40 + level * 0.045
+    intensity = (level - 1) / 9
+    fire_height = 0.28 + 1.86 * math.pow(intensity, 0.72)
+    fire_width = 0.18 + 0.63 * math.pow(intensity, 0.75)
     flame_specs = (
         (
             "outer",
@@ -511,17 +530,18 @@ def build_scene(args: argparse.Namespace) -> None:
         base_scale = flame.scale.copy()
         for frame in range(1, frames + 1):
             progress = (frame - 1) / frames
-            phase = progress * math.tau * 3 + flame_index * 1.9
+            phase = progress * math.tau + flame_index * 1.9
             flame.scale = (
-                base_scale.x * (1.0 + 0.08 * math.sin(phase)),
-                base_scale.y * (1.0 + 0.06 * math.cos(phase * 1.3)),
-                base_scale.z * (1.0 + 0.12 * math.sin(phase * 1.7)),
+                base_scale.x * (1.0 + 0.08 * math.sin(phase * 3)),
+                base_scale.y * (1.0 + 0.06 * math.cos(phase * 4)),
+                base_scale.z * (1.0 + 0.12 * math.sin(phase * 5)),
             )
-            flame.rotation_euler[2] = 0.07 * math.sin(phase)
+            flame.rotation_euler[2] = 0.07 * math.sin(phase * 3)
             flame.keyframe_insert(data_path="scale", frame=frame)
             flame.keyframe_insert(data_path="rotation_euler", frame=frame)
 
-    for index in range(7):
+    smoke_count = 2 + math.ceil(level / 2)
+    for index in range(smoke_count):
         angle = index * 2.17
         smoke = ico(
             f"Smoke {index:02d}",
@@ -531,18 +551,20 @@ def build_scene(args: argparse.Namespace) -> None:
             2,
         )
         for frame in range(1, frames + 1):
-            progress = ((frame - 1) / frames + index / 7) % 1.0
+            progress = ((frame - 1) / frames + index / smoke_count) % 1.0
             smoke.location = (
                 0.18 * math.sin(math.tau * progress + angle),
                 0.10 * math.cos(math.tau * progress + angle),
                 1.28 + progress * (1.55 + level * 0.06),
             )
-            size = 0.11 + progress * 0.22
+            fade = math.sin(math.pi * progress) ** 2
+            size = (0.04 + progress * 0.29) * fade
             smoke.scale = (size, size * 0.85, size * 1.18)
             smoke.keyframe_insert(data_path="location", frame=frame)
             smoke.keyframe_insert(data_path="scale", frame=frame)
 
-    for index in range(12):
+    ember_count = 1 + level
+    for index in range(ember_count):
         angle = index * 2.4
         ember = ico(
             f"Ember {index:02d}",
@@ -552,23 +574,28 @@ def build_scene(args: argparse.Namespace) -> None:
             1,
         )
         for frame in range(1, frames + 1):
-            progress = ((frame - 1) / frames + index / 12) % 1.0
+            progress = ((frame - 1) / frames + index / ember_count) % 1.0
             ember.location = (
                 math.sin(angle + progress * 2.4) * (0.18 + progress * 0.42),
                 math.cos(angle + progress * 1.6) * (0.10 + progress * 0.20),
                 1.12 + progress * (1.18 + (index % 4) * 0.16),
             )
+            fade = math.sin(math.pi * progress) ** 2
+            ember.scale = (0.025 * fade, 0.025 * fade, 0.04 * fade)
             ember.keyframe_insert(data_path="location", frame=frame)
+            ember.keyframe_insert(data_path="scale", frame=frame)
 
     bpy.ops.object.light_add(type="POINT", location=(0, 0, 1.35))
     fire_light = bpy.context.object
     fire_light.name = "Campfire glow"
     fire_light.data.color = (1.0, 0.22, 0.025)
-    fire_light.data.energy = 180 + level * 78
+    max_fire_energy = 960
+    fire_energy = 70 + (max_fire_energy - 70) * math.pow(intensity, 0.75)
+    fire_light.data.energy = fire_energy
     fire_light.data.shadow_soft_size = 2.1
     for frame in range(1, frames + 1):
         progress = (frame - 1) / frames
-        fire_light.data.energy = (180 + level * 78) * (
+        fire_light.data.energy = fire_energy * (
             0.90 + 0.10 * math.sin(progress * math.tau * 4)
         )
         fire_light.data.keyframe_insert(data_path="energy", frame=frame)
@@ -599,6 +626,37 @@ def build_scene(args: argparse.Namespace) -> None:
     background.inputs["Color"].default_value = lighting["world"]
     background.inputs["Strength"].default_value = lighting["strength"]
     bpy.context.scene.world = world
+
+    if args.period == "night":
+        star_positions = (
+            (-7.2, -5.0, 4.8, 0.075),
+            (-6.2, -5.0, 5.7, 0.110),
+            (-5.1, -5.0, 4.6, 0.085),
+            (-4.0, -5.0, 5.3, 0.070),
+            (-2.9, -5.0, 4.9, 0.100),
+            (-1.7, -5.0, 5.9, 0.080),
+            (-0.6, -5.0, 5.1, 0.072),
+            (0.8, -5.0, 5.6, 0.105),
+            (2.0, -5.0, 4.7, 0.075),
+            (3.1, -5.0, 5.8, 0.090),
+            (4.3, -5.0, 5.0, 0.070),
+            (5.4, -5.0, 5.5, 0.115),
+            (6.4, -5.0, 4.6, 0.082),
+            (7.2, -5.0, 5.7, 0.068),
+        )
+        for index, (x, y, z, size) in enumerate(star_positions):
+            star = star_mesh(
+                f"Night star {index:02d}",
+                (x, y, z),
+                palette["stars"],
+            )
+            for frame in range(1, frames + 1):
+                progress = (frame - 1) / frames
+                twinkle = 0.82 + 0.18 * math.sin(
+                    progress * math.tau * (1 + index % 2) + index * 0.73
+                )
+                star.scale = (size * twinkle,) * 3
+                star.keyframe_insert(data_path="scale", frame=frame)
 
     bpy.ops.object.light_add(type="AREA", location=(-6.5, -7.5, 12))
     key = bpy.context.object

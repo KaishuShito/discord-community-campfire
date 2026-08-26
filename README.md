@@ -19,7 +19,7 @@ shared campfire. It shows no scores, rankings, names, or message content.
 - Image-only embed with no dashboard UI
 - 15-second burst debounce and 60-second decay refresh
 - Optional private-channel creation for an owner and the bot
-- 30 pre-rendered PNG states and selected 8-second / 96-frame GIF states
+- 30 pre-rendered PNG states and 30 seamless 8-second / 96-frame GIF states
 - Reproducible Blender renderer using bundled Kenney CC0 models
 
 ## Privacy
@@ -88,9 +88,11 @@ exponential half-life:
 weight = 0.5 ^ (age_seconds / half_life_seconds)
 ```
 
-The combined score maps to ten visual levels. Bot messages are ignored. A
-burst is debounced so the panel is uploaded at most once after the configured
-quiet interval. The same Discord message is retained across updates.
+The combined score maps to ten visual levels. One fresh message produces only
+level 2; larger flames require sustained conversation. Bot messages are
+ignored. A burst is debounced so the panel is uploaded at most once after the
+configured quiet interval. The same Discord message is retained across
+updates, and the time-of-day state is rechecked even when there are no events.
 
 Configuration:
 
@@ -99,6 +101,7 @@ Configuration:
 | `CAMPFIRE_DEBOUNCE_SECONDS` | `15` | Wait after a message burst |
 | `CAMPFIRE_DECAY_HALF_LIFE_SECONDS` | `900` | Activity half-life |
 | `CAMPFIRE_DECAY_REFRESH_SECONDS` | `60` | Recheck passive decay |
+| `CAMPFIRE_SEED_HISTORY_HOURS` | `6` | Cold-start history window |
 | `CAMPFIRE_ASSET_DIR` | `assets/campfire` | Rendered asset directory |
 | `CAMPFIRE_STATE_PATH` | `data/state.json` | Anonymous runtime state |
 
@@ -122,9 +125,36 @@ python scripts/render_campfire.py \
   --gif assets/campfire/campfire-night-fire-8.gif
 ```
 
-If a matching GIF exists, the bot uses it. Otherwise it safely falls back to
-the matching PNG. The scene uses selected Kenney Nature Kit models; see
+The bot requires a matching GIF for every period and level and validates all
+30 files at startup. This prevents an incomplete deployment from silently
+falling back to a static image. Night scenes include softly twinkling stars;
+all animated motion uses a shared periodic timeline for a seamless loop. The
+scene uses selected Kenney Nature Kit models; see
 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md).
+
+## Cloudflare Container
+
+The included Worker keeps one Cloudflare Container running for the Discord
+Gateway connection. A five-minute Cron trigger checks health; fire decay is
+still recalculated inside the bot every 60 seconds. The `900` second value is
+the activity half-life, not an update interval.
+
+Authenticate Wrangler with the intended Cloudflare account, store the bot
+token as a secret, and deploy:
+
+```bash
+npm install
+cp wrangler.example.jsonc wrangler.jsonc
+npx wrangler secret put CAMPFIRE_DISCORD_TOKEN
+npx wrangler deploy
+```
+
+Set your guild and panel channel IDs in the local `wrangler.jsonc` before
+deploying. That file is ignored so deployment-specific IDs stay out of forks.
+
+The container rebuilds its anonymous activity window from readable Discord
+channel history after a cold start. Its local state disk is therefore treated
+as a cache rather than permanent storage.
 
 ## Development
 
